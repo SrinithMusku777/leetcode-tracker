@@ -1,4 +1,4 @@
-import datetime as dt, hashlib, requests
+import datetime as dt, hashlib, json, requests
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -63,12 +63,16 @@ def summary():
             week=week_gain(g)))
     return df, pd.DataFrame(rows)
 
-def streak(g):
-    gain = g.total.diff()
-    active = {d for d, x in zip(g.date, gain) if x > 0}
-    day = today() if today() in active else today() - dt.timedelta(days=1)
+def active_streak(user):
+    cal = fetch(user, "userCalendar{submissionCalendar}")
+    stamps = json.loads(cal["userCalendar"]["submissionCalendar"])
+    days = {dt.datetime.fromtimestamp(int(t), dt.timezone.utc).date()
+            for t in stamps}
+    day = dt.datetime.now(dt.timezone.utc).date()
+    if day not in days:
+        day -= dt.timedelta(days=1)
     n = 0
-    while day in active:
+    while day in days:
         n, day = n + 1, day - dt.timedelta(days=1)
     return n
 
@@ -130,7 +134,10 @@ if page == "My Progress":
     a, b, c = st.columns(3)
     a.metric("Total solved", int(g.total.iloc[-1]))
     b.metric("Last 7 days", week)
-    c.metric("Streak (days)", streak(g))
+    try:
+        c.metric("Active streak (days)", active_streak(user))
+    except Exception:
+        c.metric("Active streak (days)", "N/A")
     goal = st.slider("Weekly goal", 3, 30, 10)
     st.progress(min(max(week / goal, 0.0), 1.0), f"{week} of {goal}")
     st.line_chart(g, x="date", y="total")
