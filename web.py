@@ -1,4 +1,4 @@
-import datetime as dt, secrets, requests
+import datetime as dt, hashlib, requests
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -47,17 +47,20 @@ def save(roll, name, user):
         e=c["Easy"], m=c["Medium"], h=c["Hard"])
     return True
 
+def week_gain(g):
+    old = g[g.date <= today() - dt.timedelta(days=7)]
+    base = old.total.iloc[-1] if len(old) else g.total.iloc[0]
+    return int(g.total.iloc[-1] - base)
+
 def summary():
     df = read("select * from progress order by roll_no, date")
     df["total"] = df.easy + df.medium + df.hard
     rows = []
     for roll, g in df.groupby("roll_no"):
         last = g.iloc[-1]
-        old = g[g.date <= today() - dt.timedelta(days=7)]
-        base = old.iloc[-1] if len(old) else g.iloc[0]
         rows.append(dict(roll_no=roll, name=last["name"], easy=last.easy,
             medium=last.medium, hard=last.hard, total=last.total,
-            week=last.total - base.total))
+            week=week_gain(g)))
     return df, pd.DataFrame(rows)
 
 def streak(g):
@@ -87,15 +90,22 @@ if page == "My Progress":
     if "roll" not in st.session_state:
         with st.form("login"):
             roll = st.text_input("Roll number").strip().upper()
-            code = st.text_input("Login code", type="password").strip()
-            ok = st.form_submit_button("Log in")
+            pw = st.text_input("Password (6+ characters)", type="password")
+            new = st.checkbox("I am a new user")
+            ok = st.form_submit_button("Continue")
         if ok:
-            if len(read("select * from students where roll_no=:r and code=:c",
-                        r=roll, c=code)):
+            h = hashlib.pbkdf2_hmac("sha256", pw.encode(), roll.encode(), 200000).hex()
+            row = read("select code from students where roll_no=:r", r=roll)
+            valid = len(row) > 0 and row.code.iloc[0] == h
+            if new and len(row) == 0 and roll and len(pw) >= 6:
+                run("insert into students (roll_no, code) values (:r,:c)", r=roll, c=h)
+                valid = True
+            if valid:
                 st.session_state.roll = roll
                 st.rerun()
-            st.error("Wrong roll number or code.")
+            st.error("Check your details. New users need an unused roll number.")
         st.stop()
+
     roll = st.session_state.roll
     if st.button("Log out"):
         st.session_state.clear()
@@ -115,8 +125,8 @@ if page == "My Progress":
         st.warning("Live fetch failed. Showing saved data.")
     g = read(sql, r=roll)
     g["total"] = g.easy + g.medium + g.hard
-    old = g[g.date <= today() - dt.timedelta(days=7)]
-    week = int(g.total.iloc[-1] - (old.total.iloc[-1] if len(old) else g.total.iloc[0]))
+    week = week_gain(g)
+    st.write(f"**{name}** | Data up to {g.date.iloc[-1]:%d-%m-%Y}")
     a, b, c = st.columns(3)
     a.metric("Total solved", int(g.total.iloc[-1]))
     b.metric("Last 7 days", week)
@@ -138,11 +148,12 @@ if page == "My Progress":
         st.bar_chart(topics, x="topic", y="solved")
     except Exception:
         st.warning("Topic data is unavailable right now.")
-    shown = bool(read("select show_name from students where roll_no=:r",
-                      r=roll).show_name.iloc[0])
-    choice = st.checkbox("Show my name on the leaderboard", shown)
-    if choice != shown:
-        run("update students set show_name=:s where roll_no=:r", s=choice, r=roll)
+    info = read("select show_name from students where roll_no=:r", r=roll)
+    if len(info):
+        shown = bool(info.show_name.iloc[0])
+        choice = st.checkbox("Show my name on the leaderboard", shown)
+        if choice != shown:
+            run("update students set show_name=:s where roll_no=:r", s=choice, r=roll)
 
 elif page == "Leaderboard":
     df, s = summary()
@@ -157,17 +168,15 @@ elif page == "Leaderboard":
         st.dataframe(top[["rank", "student", "week", "total"]], hide_index=True)
 
 else:
-    if st.text_input("Password", type="password") != st.secrets["PASSWORD"]:
+    if st.text_input("Teacher password", type="password") != st.secrets["PASSWORD"]:
         st.stop()
-    rolls = st.text_area("Add roll numbers (one per line)")
-    if st.button("Create login codes"):
-        for r in rolls.upper().split():
-            run("""insert into students (roll_no, code) values (:r,:c)
-                on conflict (roll_no) do nothing""", r=r, c=secrets.token_hex(4))
-    codes = read("select roll_no, code from students order by roll_no")
-    st.download_button("Download login codes", codes.to_csv(index=False), "codes.csv")
+    reset = st.text_input("Roll number to reset").strip().upper()
+    if st.button("Reset password") and reset:
+        run("delete from students where roll_no=:r", r=reset)
+        st.success("They can now sign up again.")
     df, s = summary()
     if s.empty:
+        st.info("No students yet.")
         st.stop()
     a, b, c = st.columns(3)
     a.metric("Students", len(s))
