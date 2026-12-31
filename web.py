@@ -120,9 +120,15 @@ if page == "My Progress":
         name = st.text_input("Name").strip()
         user = st.text_input("LeetCode username").strip()
         if st.button("Register (I agree to be tracked)") and name and user:
-            if save(roll, name, user):
+            taken = read("""select 1 from progress
+                where lower(username)=lower(:u) and roll_no<>:r limit 1""",
+                u=user, r=roll)
+            if len(taken):
+                st.error("This LeetCode username is already registered.")
+            elif save(roll, name, user):
                 st.rerun()
-            st.error("Couldn't fetch that username.")
+            else:
+                st.error("Couldn't fetch that username.")
         st.stop()
     name, user = g.name.iloc[-1], g.username.iloc[-1]
     if not save(roll, name, user):
